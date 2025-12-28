@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Standings</title>
+    <style>
+      body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 24px; }
+      .card { max-width: 980px; margin: 0 auto; padding: 18px; border: 1px solid #e5e7eb; border-radius: 14px; }
+      h1 { margin: 0 0 12px; font-size: 22px; }
+      .toolbar { display:flex; gap:12px; align-items:center; margin: 12px 0 16px; flex-wrap: wrap; }
+      input { padding: 10px 12px; border: 1px solid #d1d5db; border-radius: 10px; width: 260px; }
+      button { padding: 10px 12px; border: 1px solid #d1d5db; border-radius: 10px; background: white; cursor: pointer; }
+      button:disabled { opacity: 0.6; cursor: not-allowed; }
+
+      table { width: 100%; border-collapse: collapse; }
+      thead th {
+        text-align: left; font-size: 12px; text-transform: uppercase; letter-spacing: .06em;
+        color: #6b7280; border-bottom: 1px solid #e5e7eb; padding: 10px 8px;
+        cursor: pointer; user-select: none;
+      }
+      tbody td { border-bottom: 1px solid #f3f4f6; padding: 10px 8px; }
+      tbody tr:hover { background: #fafafa; }
+      .num { text-align: right; font-variant-numeric: tabular-nums; }
+      .muted { color: #6b7280; font-size: 13px; }
+      .error { color: #b91c1c; }
+      .pill { display:inline-block; padding: 2px 8px; border-radius: 999px; background:#f3f4f6; font-size: 12px; color:#374151; }
+    </style>
+  </head>
+
+  <body>
+    <div class="card">
+      <h1>Standings <span id="updated" class="pill" style="display:none"></span></h1>
+      <div class="toolbar">
+        <button id="refresh">Refresh</button>
+        <span id="status" class="muted"></span>
+      </div>
+
+      <div id="msg" class="muted"></div>
+
+      <table aria-label="Standings table">
+        <thead>
+          <tr>
+            <th data-key="rank">Rank</th>
+            <th data-key="team">Team</th>
+            <th data-key="team1" class="num">Team1</th>
+            <th data-key="team2" class="num">Team2</th>
+            <th data-key="team3" class="num">Team3</th>
+            <th data-key="team4" class="num">Team4</th>
+            <th data-key="total" class="num">Total</th>
+          </tr>
+        </thead>
+        <tbody id="tbody"></tbody>
+      </table>
+    </div>
+
+    <script>
+      // 1) Put your API Gateway URL here:
+      const API_URL = "https://l81d4nql2b.execute-api.us-east-1.amazonaws.com/prod/standings";
+
+      // Expecting an array of rows. Example row shape:
+      // { rank: 1, team: "Eagles", wins: 10, losses: 2, ties: 0, pct: 0.833 }
+      // If your JSON differs, map it in normalizeRows() below.
+
+      const els = {
+        tbody: document.getElementById("tbody"),
+        msg: document.getElementById("msg"),
+        status: document.getElementById("status"),
+        filter: document.getElementById("filter"),
+        refresh: document.getElementById("refresh"),
+        updated: document.getElementById("updated"),
+      };
+
+      let allRows = [];
+      let sortKey = "rank";
+      let sortDir = "asc";
+
+      function setStatus(text, isError=false) {
+        els.status.textContent = text || "";
+        els.status.className = isError ? "muted error" : "muted";
+      }
+
+      function formatPct(x) {
+        if (x === null || x === undefined || Number.isNaN(Number(x))) return "";
+        const n = Number(x);
+        // show .833 style
+        return n.toFixed(3).replace(/^0/, "");
+      }
+
+      function escapeHtml(str) {
+        return String(str)
+          .replaceAll("&", "&amp;")
+          .replaceAll("<", "&lt;")
+          .replaceAll(">", "&gt;")
+          .replaceAll('"', "&quot;")
+          .replaceAll("'", "&#039;");
+      }
+
+      function normalizeRows(payload) {
+        // If your endpoint returns { standings: [...] } etc, adapt here.
+        // Examples:
+        //   return payload.standings;
+        //   return payload.data;
+
+
+        // Case 3: your current format:
+        // {
+        //   "fantasyTeam_i": { total: 521, teams: { "Some Team Name": 182, ... } },
+        //   ...
+        // }
+        if (payload && typeof payload === "object") {
+          const rows = [];
+
+          for (const [fantasyTeamName, fantasyTeam] of Object.entries(payload)) {
+            if (!fantasyTeam || typeof fantasyTeam !== "object") continue;
+
+            const total = Number(fantasyTeam.total);
+            const teamsObj = fantasyTeam.teams;
+
+            if (!teamsObj || typeof teamsObj !== "object") continue;
+
+            var newObject = {team: fantasyTeamName, total: total}
+
+            var i = 1;
+            for (const [teamName, points] of Object.entries(teamsObj)) {
+              newObject["Team" + i] = teamName + ": " + points;
+              i += 1;
+            }
+            rows.push(newObject);
+          }
+
+          // rank them (best pct first)
+          rows.sort((a, b) => {
+            return b.total - a.total;
+          });
+
+          rows.forEach((r, i) => (r.rank = i + 1));
+          return rows;
+        }
+
+        // Fallback
+        return [];
+      }
+
+
+      function compare(a, b, key) {
+        const av = a?.[key];
+        const bv = b?.[key];
+        const an = Number(av), bn = Number(bv);
+        const bothNumeric = !Number.isNaN(an) && !Number.isNaN(bn);
+
+        if (bothNumeric) return an - bn;
+        return String(av ?? "").localeCompare(String(bv ?? ""), undefined, { numeric: true, sensitivity: "base" });
+      }
+
+      function getFilteredSortedRows() {
+        const q = els.filter.value.trim().toLowerCase();
+        let rows = allRows;
+
+        if (q) {
+          rows = rows.filter(r => String(r.team ?? "").toLowerCase().includes(q));
+        }
+
+        rows = [...rows].sort((a, b) => {
+          const c = compare(a, b, sortKey);
+          return sortDir === "asc" ? c : -c;
+        });
+
+        return rows;
+      }
+
+      function render() {
+        const rows = allRows;//getFilteredSortedRows();
+        els.tbody.innerHTML = rows.map(r => `
+          <tr>
+            <td>${escapeHtml(r.rank ?? "")}</td>
+            <td>${escapeHtml(r.team ?? "")}</td>
+            <td class="num">${escapeHtml(r.Team1 ?? "")}</td>
+            <td class="num">${escapeHtml(r.Team2 ?? "")}</td>
+            <td class="num">${escapeHtml(r.Team3 ?? "")}</td>
+            <td class="num">${escapeHtml(r.Team4 ?? "")}</td>
+            <td class="num">${escapeHtml(r.total ?? "")}</td>
+          </tr>
+        `).join("");
+
+        els.msg.textContent = rows.length ? "" : "No results.";
+      }
+
+      async function fetchStandings() {
+        els.refresh.disabled = true;
+        setStatus("Loading…");
+        els.updated.style.display = "none";
+
+        try {
+          const res = await fetch(API_URL, {
+            method: "GET",
+            headers: { "Accept": "application/json",  },
+          });
+
+          if (!res.ok) {
+            // helpful error body if API sends one
+            const text = await res.text().catch(() => "");
+            throw new Error(`HTTP ${res.status} ${res.statusText}${text ? ` — ${text}` : ""}`);
+          }
+
+          const payload = await res.json();
+          allRows = normalizeRows(payload.standings);
+
+          render();
+          setStatus(`Loaded ${allRows.length} rows`);
+          els.updated.textContent = `Updated ${new Date().toLocaleString()}`;
+          els.updated.style.display = "inline-block";
+        } catch (err) {
+          console.error(err);
+          setStatus(err.message || "Failed to load", true);
+          els.msg.textContent = "Could not load standings. Check console for details.";
+        } finally {
+          els.refresh.disabled = false;
+        }
+      }
+
+      // Wire up UI
+      els.refresh.addEventListener("click", fetchStandings);
+
+      // Click-to-sort headers
+      document.querySelectorAll("thead th[data-key]").forEach(th => {
+        th.addEventListener("click", () => {
+          const key = th.getAttribute("data-key");
+          if (sortKey === key) sortDir = (sortDir === "asc" ? "desc" : "asc");
+          else { sortKey = key; sortDir = "asc"; }
+          render();
+        });
+      });
+
+      // Initial load
+      fetchStandings();
+    </script>
+  </body>
+</html>
+
